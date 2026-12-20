@@ -66,6 +66,23 @@ record|merge)
     svc=$(jq -r .service <<<"$item"); jq -r .rest <<<"$item" | config_of | jq --arg s "$svc" '{service: $s} + .'
   done | jq -s '.')
   health=$(lines "${ATLAS_HEALTH:-}" | jq -R 'index("=") as $i | {service: .[:$i], url: .[$i+1:]}' | jq -s '.')
+  # An invalid selector must never replace the previous record with an unbound one.
+  bindings=$(jq -cse --argjson services "$services" '
+    def identifier: type == "string" and test("^[A-Za-z0-9_.-]+$") and length <= 120;
+    if length != 1 then error("expected one list") else .[0] end
+    | select(type == "array" and length <= ($services | length))
+    | select(all(.[];
+        type == "object"
+        and (keys - ["subject_id","source","deployed_by","environment","target"] | length == 0)
+        and (.subject_id | identifier) and (.source | identifier) and (.environment | identifier)
+        and (.deployed_by | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+        and (has("target") == false or (.target | identifier))
+        and (.subject_id as $id | any($services[]; .id == $id))))
+    | select(length == (map(.subject_id) | unique | length))
+  ' <<<"${ATLAS_DEPLOYMENT_BINDINGS:-[]}" 2>/dev/null) || {
+    note "invalid deployment-bindings input, nothing registered"
+    finish refused
+  }
   relationships=$(lines "${ATLAS_RELATIONSHIPS:-}" | jq -R 'split(" ") | map(select(. != "")) | {from_id: .[0], kind: .[1], to_id: .[2]}' | jq -s '.')
   capabilities=${ATLAS_CAPABILITIES:-[]}
   jq -e 'type == "array"' >/dev/null 2>&1 <<<"$capabilities" || { note "capabilities is not a JSON list; left out"; capabilities='[]'; }
@@ -75,7 +92,7 @@ record|merge)
   body=$(jq -n --arg doc "$doc_id" --arg repo "$repo" --arg rev "$revision" \
     --arg lifecycle "${ATLAS_LIFECYCLE:-active}" --argjson snotes "$service_notes" --argjson sdeployed "$service_deployed" --argjson slifecycles "$service_lifecycles" \
     --argjson services "$services" --argjson slabels "$service_labels" --argjson sids "$service_ids" \
-    --argjson sconfig "$service_config" --argjson health "$health" --argjson rels "$relationships" \
+    --argjson bindings "$bindings" --argjson sconfig "$service_config" --argjson health "$health" --argjson rels "$relationships" \
     --argjson caps "$capabilities" --argjson intent "$intent" --argjson labels "$repo_labels" --argjson ids "$repo_ids" '
     def nonempty(f): if (f | length) > 0 then f else empty end;
     {document_id: $doc, source_repository: $repo, source_revision: $rev,
@@ -99,9 +116,14 @@ record|merge)
       foreign_references: ([$rels[] | .to_id, .from_id | select(contains("#"))] | unique
         | map({id: ., kind: (split("#")[1] | split("/")[0])})),
       relationships: $rels,
-      probes: [$health[] | {id: ("probe-" + .service), kind: "http", target: .url, healthy_when: "an answer below 400"}],
-      source_bindings: [$health[] | {id: ("health-" + .service), subject_id: .service, source: "http",
+      probes: ([$health[] | {id: ("probe-" + .service), kind: "http", target: .url, healthy_when: "an answer below 400"}]
+        + [$bindings[] | {id: ("probe-deploy-" + .subject_id), kind: "provider",
+          target: (.deployed_by + " / " + .source + " / " + .subject_id), scope: .environment,
+          healthy_when: "Compare a fresh serving revision or image digest with the intended deployment."}]),
+      source_bindings: ([$health[] | {id: ("health-" + .service), subject_id: .service, source: "http",
         summary_kind: "health_summary", probe_id: ("probe-" + .service)}]
+        + [$bindings[] | . + {id: ("deploy-" + .subject_id), summary_kind: "deployment_summary",
+          probe_id: ("probe-deploy-" + .subject_id)}])
      }} + (if ($intent | length) > 0 then {intent: $intent} else {} end)')
   path="/v1/semantics/$doc_id"
   ;;

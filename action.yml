@@ -86,6 +86,10 @@ inputs:
     description: "record: <service>:<NAME>=<source>[|<target>] per line; deploy: <NAME>=<source>[|<target>]. Sources are pointers, never values. Targets mean consumed endpoints, not management/display links."
     required: false
     default: ""
+  deployment-bindings:
+    description: "record: optional JSON array of deployment sources. Each entry needs subject_id, source, deployed_by and environment. An exact target is optional."
+    required: false
+    default: "[]"
   health:
     description: "record: one per line, as <service>=<public https health URL>, checked by Atlas."
     required: false
@@ -163,6 +167,7 @@ runs:
         ATLAS_SERVICE_DEPLOYED: ${{ inputs.service-deployed }}
         ATLAS_SERVICE_LIFECYCLES: ${{ inputs.service-lifecycles }}
         ATLAS_CONFIG: ${{ inputs.config }}
+        ATLAS_DEPLOYMENT_BINDINGS: ${{ inputs.deployment-bindings }}
         ATLAS_HEALTH: ${{ inputs.health }}
         ATLAS_RELATIONSHIPS: ${{ inputs.relationships }}
         ATLAS_CAPABILITIES: ${{ inputs.capabilities }}

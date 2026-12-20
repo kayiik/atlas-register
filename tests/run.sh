@@ -69,6 +69,24 @@ read -r code dir < <(step "${merge[@]}" ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY" ATL
 check "merge remains a record compatibility alias" $([ "$(outcome "$dir")" = updated ]; echo $?)
 check "omitted optional owner fields are removed on replacement" $(context | jq -e '.semantics[0].content | ([.services[].id] | sort) == ["web","worker"] and .repository.catalogue_lifecycle == "active" and all(.services[]; has("note") == false and has("deployed") == false and .catalogue_lifecycle == "active")' >/dev/null; echo $?)
 
+binding='{"subject_id":"web","source":"deploy","deployed_by":"example/operations","environment":"production","target":"node1"}'
+read -r code dir < <(step "${merge[@]}" ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY" ATLAS_DEPLOYMENT_BINDINGS="[$binding]")
+check "record declares authoritative deployment evidence" $([ "$(outcome "$dir")" = updated ]; echo $?)
+check "health and deployment remain independent" $(context | jq -e '
+ .semantics[0].content | (.source_bindings | length) == 2 and
+ any(.source_bindings[]; .summary_kind == "health_summary" and .source == "http") and
+ any(.source_bindings[]; .summary_kind == "deployment_summary" and .subject_id == "web" and .target == "node1"
+     and .environment == "production" and .deployed_by == "example/operations" and .source == "deploy" and .probe_id == "probe-deploy-web") and
+ any(.probes[]; .kind == "provider" and .id == "probe-deploy-web")' >/dev/null; echo $?)
+for invalid in 'bad' '[{}]' "[$binding,$binding]" "[${binding/web/unknown}]" "[${binding/production/bad*}]" '[] []'; do
+  read -r code dir < <(step "${merge[@]}" ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY" ATLAS_DEPLOYMENT_BINDINGS="$invalid")
+  check "invalid binding refused without blocking the job" $([ "$code" = 0 ] && [ "$(outcome "$dir")" = refused ]; echo $?)
+done
+check "invalid selectors keep the previous record" $(context | jq -e '.semantics[0].content.source_bindings | length == 2' >/dev/null; echo $?)
+read -r code dir < <(step "${merge[@]}" ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY")
+check "an omitted binding restores the original health-only record" $(context | jq -e '
+ .semantics[0].content.source_bindings | length == 1 and .[0].summary_kind == "health_summary"' >/dev/null; echo $?)
+
 read -r code dir < <(step "${merge[@]}" ATLAS_READ_KEY=$'invalid\nkey' ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY")
 check "a read credential with a newline is refused without failing the job" $([ "$code" = 0 ] && [ "$(outcome "$dir")" = refused ] && grep -q 'credential contains a line break' "$dir/log"; echo $?)
 read -r code dir < <(step "${merge[@]}" ATLAS_WRITER_KEY=$'invalid\rkey')
@@ -79,7 +97,7 @@ check "an established product is kept, and the summary says so" $(grep -q "| kep
 
 read -r code dir < <(step ATLAS_MOMENT=release ATLAS_URL="$ATLAS_URL" ATLAS_READ_KEY="$ATLAS_READ_KEY" \
   ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY" ATLAS_SUBJECT=web ATLAS_VERSION=v1.0.0 \
-  "ATLAS_ARTIFACTS=ghcr.io/example/shop@sha256:aaaaaaaaaaaaaaaa")
+  "ATLAS_ARTIFACTS=ghcr.io/example/shop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 check "a release is reported" $([ "$code" = 0 ] && [ "$(outcome "$dir")" = created ]; echo $?)
 
 read -r code dir < <(step ATLAS_MOMENT=deploy ATLAS_URL="$ATLAS_URL" ATLAS_READ_KEY="$ATLAS_READ_KEY" \
@@ -87,9 +105,12 @@ read -r code dir < <(step ATLAS_MOMENT=deploy ATLAS_URL="$ATLAS_URL" ATLAS_READ_
 check "a deploy reports and names what it could not know" $([ "$code" = 0 ] && [ "$(outcome "$dir")" = created ] \
   && grep -q "unknown to this job: host or account" "$dir/summary" && grep -q "unknown to this job: endpoints" "$dir/summary"; echo $?)
 
+# register.sh timestamps observations in whole seconds. Atlas retains the
+# original when a conflicting observation reuses the same timestamp.
+sleep 1
 read -r code dir < <(step ATLAS_MOMENT=deploy ATLAS_URL="$ATLAS_URL" ATLAS_READ_KEY="$ATLAS_READ_KEY" \
   ATLAS_WRITER_KEY="$ATLAS_WRITER_KEY" ATLAS_SUBJECT=web ATLAS_VERSION=v1.0.0 \
-  ATLAS_IMAGE=ghcr.io/example/shop:v1.0.0@sha256:aaaaaaaaaaaaaaaa "ATLAS_ENDPOINTS=https://shop.example.com" \
+  ATLAS_IMAGE=ghcr.io/example/shop:v1.0.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "ATLAS_ENDPOINTS=https://shop.example.com" \
   "ATLAS_IDENTIFIERS=host=node1
 account=cloud/123" "ATLAS_CONFIG=API_URL=github-variable:API_URL|https://api.example.com/v1")
 check "a complete deploy has nothing unknown" $([ "$(outcome "$dir")" = updated ] && ! grep -q "unknown to this job" "$dir/summary"; echo $?)
