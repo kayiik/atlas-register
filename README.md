@@ -153,6 +153,22 @@ After registering, read `GET /v1/context/repository/{owner}/{repo}` with your
 issued read key in a header to verify the **whole record** (especially service
 note, deployed and lifecycle). Keep credentials in secrets, never command arguments.
 
+## Deployment evidence for a service
+
+A record can name the deployer whose observations should count. Add this
+optional input alongside `services` and `health` in the record step.
+
+```yaml
+deployment-bindings: |
+  [{"subject_id":"web","source":"deploy","deployed_by":"example/operations","environment":"production"}]
+```
+
+Use one entry per declared service. Add `target` when a single serving target
+is required. Repeat the input on each complete registration. An omitted input
+leaves health checks unchanged and declares no deployment bindings. Invalid
+selectors refuse registration before a write. The deployer still supplies
+the observation and the service still needs its own health check.
+
 ## Test
 
 `ATLAS_IMAGE=<an Atlas image> tests/run-in-docker.sh` starts that Atlas, runs
